@@ -1,6 +1,6 @@
 name = "ForwardDiff"
 uuid = "f6369f11-7733-5829-9624-2563aa707210"
-version = "1.4.6"
+version = "1.5.0"
 
 [deps]
 CommonSubexpressions = "bbf7d656-a473-5ed7-a52c-81e309532950"
@@ -27,10 +27,13 @@ DiffResults = "1.1"
 DiffRules = "1.4"
 DiffTests = "0.1"
 IrrationalConstants = "0.1, 0.2"
-JET = "0.9, 0.12"
+JET = "0.9, 0.12, 0.13"
+LinearAlgebra = "1"
 LogExpFunctions = "0.3, 1"
 NaNMath = "1"
 Preferences = "1"
+Printf = "1"
+Random = "1"
 SpecialFunctions = "1, 2"
 StaticArrays = "1.5"
 julia = "1.10"
@@ -47,3 +50,6 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
 test = ["Calculus", "DiffTests", "IrrationalConstants", "JET", "SparseArrays", "StaticArrays", "Test", "InteractiveUtils"]
+
+[workspace]
+projects = ["docs"]

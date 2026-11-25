@@ -305,8 +305,10 @@ end
 
 Base.copy(d::Dual) = d
 
-Base.eps(d::Dual) = eps(value(d))
-Base.eps(::Type{D}) where {D<:Dual} = eps(valtype(D))
+for op in (:eps, :typemin, :typemax, :floatmin, :floatmax, :maxintfloat)
+    @eval Base.$op(d::Dual) = $op(d.value)
+    @eval Base.$op(::Type{<:Dual{T,V}}) where {T,V} = $op(V)
+end
 
 # The `base` keyword was added in Julia 1.8:
 # https://github.com/JuliaLang/julia/pull/42428
@@ -474,7 +476,7 @@ Base.float(d::Dual) = convert(float(typeof(d)), d)
 ###################################
 
 for (M, f, arity) in DiffRules.diffrules(filter_modules = nothing)
-    if (M, f) in ((:Base, :^), (:NaNMath, :pow), (:Base, :/), (:Base, :+), (:Base, :-), (:Base, :sin), (:Base, :cos))
+    if (M, f) in ((:Base, :^), (:NaNMath, :pow), (:Base, :/), (:Base, :+), (:Base, :-), (:Base, :sin), (:Base, :cos), (:Base, :min), (:Base, :max))
         continue  # Skip methods which we define elsewhere.
     elseif !(isdefined(@__MODULE__, M) && isdefined(getfield(@__MODULE__, M), f))
         continue  # Skip rules for methods not defined in the current scope
@@ -542,6 +544,13 @@ end
         Dual{Ty}(divv, -(divv / v) * partials(y))
     end
 )
+
+# min/max #
+#---------#
+
+# Consistent with `isless` (also on ties in value), and propagate NaN like `min`/`max` on floats; see issue #868
+@inline Base.min(x::D, y::D) where {D<:Dual} = ifelse(isnan(x) | (!isnan(y) & !isless(y, x)), x, y)
+@inline Base.max(x::D, y::D) where {D<:Dual} = ifelse(isnan(x) | (!isnan(y) & !isless(x, y)), x, y)
 
 # exponentiation #
 #----------------#
@@ -625,7 +634,7 @@ end
 @generated function calc_fma_xyz(x::Dual{T,<:Any,N},
                                  y::Dual{T,<:Any,N},
                                  z::Dual{T,<:Any,N}) where {T,N}
-    ex = Expr(:tuple, [:(fma(value(x), partials(y)[$i], fma(value(y), partials(x)[$i], partials(z)[$i]))) for i in 1:N]...)
+    ex = Expr(:tuple, [:(_fma_partial(value(x), partials(y, $i), _fma_partial(value(y), partials(x, $i), partials(z, $i)))) for i in 1:N]...)
     return quote
         $(Expr(:meta, :inline))
         v = fma(value(x), value(y), value(z))
@@ -642,7 +651,7 @@ end
 @generated function calc_fma_xz(x::Dual{T,<:Any,N},
                                 y::Real,
                                 z::Dual{T,<:Any,N}) where {T,N}
-    ex = Expr(:tuple, [:(fma(partials(x)[$i], y,  partials(z)[$i])) for i in 1:N]...)
+    ex = Expr(:tuple, [:(_fma_partial(y, partials(x, $i), partials(z, $i))) for i in 1:N]...)
     return quote
         $(Expr(:meta, :inline))
         v = fma(value(x), y, value(z))
@@ -667,7 +676,7 @@ end
 @generated function calc_muladd_xyz(x::Dual{T,<:Any,N},
                                     y::Dual{T,<:Any,N},
                                     z::Dual{T,<:Any,N}) where {T,N}
-    ex = Expr(:tuple, [:(muladd(value(x), partials(y)[$i], muladd(value(y), partials(x)[$i], partials(z)[$i]))) for i in 1:N]...)
+    ex = Expr(:tuple, [:(_muladd_partial(value(x), partials(y, $i), _muladd_partial(value(y), partials(x, $i), partials(z, $i)))) for i in 1:N]...)
     return quote
         $(Expr(:meta, :inline))
         v = muladd(value(x), value(y), value(z))
@@ -684,7 +693,7 @@ end
 @generated function calc_muladd_xz(x::Dual{T,<:Any,N},
                                    y::Real,
                                    z::Dual{T,<:Any,N}) where {T,N}
-    ex = Expr(:tuple, [:(muladd(partials(x)[$i], y,  partials(z)[$i])) for i in 1:N]...)
+    ex = Expr(:tuple, [:(_muladd_partial(y, partials(x, $i), partials(z, $i))) for i in 1:N]...)
     return quote
         $(Expr(:meta, :inline))
         v = muladd(value(x), y, value(z))
@@ -1046,12 +1055,6 @@ function Base.show(io::IO, d::Dual{T,V,N}) where {T,V,N}
         print(io, ",", partials(d, i))
     end
     print(io, ")")
-end
-
-for op in (:(Base.typemin), :(Base.typemax), :(Base.floatmin), :(Base.floatmax))
-    @eval function $op(::Type{ForwardDiff.Dual{T,V,N}}) where {T,V,N}
-        ForwardDiff.Dual{T,V,N}($op(V))
-    end
 end
 
 Printf.tofloat(d::Dual) = Printf.tofloat(value(d))
