@@ -669,6 +669,15 @@ ForwardDiff.:≺(::Type{OuterTestTag}, ::Type{TestTag}) = false
     end
 end
 
+@testset "Additional Dual promotion tests" begin
+    outer = Dual{OuterTestTag,Float32,2}
+    inner = Dual{TestTag,Float64,1}
+    expected = Dual{OuterTestTag,Dual{TestTag,Float64,1},2}
+    @test promote_type(outer, inner) === promote_type(inner, outer) === expected
+
+    @test promote_type(Dual{TestTag,Dual{TestTag},3}, Float64) === Dual{TestTag,Real,3}
+end
+
 #############
 # bug fixes #
 #############
