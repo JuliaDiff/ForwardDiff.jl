@@ -434,7 +434,7 @@ end
 ########################
 
 function Base.promote_rule(::Type{Dual{T1,V1,N1}},
-                                      ::Type{Dual{T2,V2,N2}}) where {T1,V1,N1,T2,V2,N2}
+                           ::Type{Dual{T2,V2,N2}}) where {T1,V1,N1,T2,V2,N2}
     # V1 and V2 might themselves be Dual types
     if T2 ≺ T1
         Dual{T1,promote_type(V1,Dual{T2,V2,N2}),N1}
@@ -448,16 +448,23 @@ function Base.promote_rule(::Type{Dual{T,A,N}},
     return Dual{T,promote_type(A, B),N}
 end
 
-for R in (AbstractIrrational, Real, BigFloat, Bool)
+_promote_rule(::Type, ::Type) = Base.Bottom
+function _promote_rule(::Type{Dual{T,V,N}}, ::Type{R}) where {T,V,N,R<:Real}
+    if V <: Dual
+        P = _promote_rule(V, R)
+        return P === Base.Bottom ? Dual{T,promote_type(Dual, R),N} : Dual{T,P,N}
+    end
+    return Dual{T,promote_type(V, R),N}
+end
+Base.promote_rule(::Type{Dual{T,V,N}}, ::Type{R}) where {T,V,N,R<:Real} = _promote_rule(Dual{T,V,N}, R)
+for R in (AbstractIrrational, BigFloat)
     if isconcretetype(R) # issue #322
         @eval begin
-            Base.promote_rule(::Type{$R}, ::Type{Dual{T,V,N}}) where {T,V,N} = Dual{T,promote_type($R, V),N}
-            Base.promote_rule(::Type{Dual{T,V,N}}, ::Type{$R}) where {T,V,N} = Dual{T,promote_type(V, $R),N}
+            Base.promote_rule(::Type{$R}, ::Type{Dual{T,V,N}}) where {T,V,N} = _promote_rule(Dual{T,V,N}, $R)
         end
     else
         @eval begin
-            Base.promote_rule(::Type{R}, ::Type{Dual{T,V,N}}) where {R<:$R,T,V,N} = Dual{T,promote_type(R, V),N}
-            Base.promote_rule(::Type{Dual{T,V,N}}, ::Type{R}) where {T,V,N,R<:$R} = Dual{T,promote_type(V, R),N}
+            Base.promote_rule(::Type{R}, ::Type{Dual{T,V,N}}) where {R<:$R,T,V,N} = _promote_rule(Dual{T,V,N}, R)
         end
     end
 end
