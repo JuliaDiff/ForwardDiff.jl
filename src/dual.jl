@@ -876,130 +876,26 @@ end
 # Matrix products with BLAS #
 #---------------------------#
 
-# A dense array of `Dual{T,V,N}` stores N+1 numbers of type `V` per element: the value, then the
-# partials. Products are linear in each factor, so for `V<:BlasReal` we compute them on these
-# numbers with BLAS (or the vendor library of a GPU array) instead of the generic fallback.
-
-const _AdjOrTrans{T,S} = Union{Adjoint{T,S},Transpose{T,S}}
-const _DualMatrix{T,V,N} = Union{DenseMatrix{Dual{T,V,N}},_AdjOrTrans{Dual{T,V,N},<:DenseMatrix{Dual{T,V,N}}}}
-const _BlasMatrix{V} = Union{StridedMatrix{V},_AdjOrTrans{V,<:StridedMatrix{V}}}
-# excludes `Dual` scalars
-const _BlasScalar = Union{Integer,AbstractFloat}
-
-# On Julia 1.10, GPUArrays overloads `mul!` for GPU arrays of any element type, which would make
-# methods for all dense outputs ambiguous
-@static if VERSION < v"1.11"
-    const _DualOutMatrix{T,V,N} = Matrix{Dual{T,V,N}}
-    const _DualOutVector{T,V,N} = Vector{Dual{T,V,N}}
-else
-    const _DualOutMatrix{T,V,N} = DenseMatrix{Dual{T,V,N}}
-    const _DualOutVector{T,V,N} = DenseVector{Dual{T,V,N}}
-end
-
-# `(N+1, size(x)...)` array of the values and partials of `x`
-function _fields(x::DenseArray{Dual{T,V,N}}) where {T,V,N}
-    return N == 0 ? reshape(reinterpret(V, x), 1, size(x)...) : reinterpret(reshape, V, x)
-end
-
-_dense(A::DenseMatrix) = A
-_dense(A::_AdjOrTrans) = copy(A)
-
-# `(k, n, N+1)` array of the values and partials of the `k×n` matrix `B`, with the partials of
-# each column of `B` contiguous so that a single product with BLAS covers all of them
-_stacked_fields(B::DenseMatrix{<:Dual}) = permutedims(_fields(B), (2, 3, 1))
-_stacked_fields(B::_AdjOrTrans{<:Dual,<:DenseMatrix}) = permutedims(_fields(parent(B)), (3, 2, 1))
-
-function _check_mul(C, A, B)
-    mA, nA = size(A)
-    mB, nB = size(B, 1), size(B, 2)
-    nA == mB || throw(DimensionMismatch(lazy"A has dimensions ($mA,$nA) but B has dimensions ($mB,$nB)"))
-    size(C, 1) == mA && size(C, 2) == nB ||
-        throw(DimensionMismatch(lazy"C has dimensions $(size(C)), should have ($mA,$nB)"))
-    (Base.mightalias(C, A) || Base.mightalias(C, B)) &&
-        throw(ArgumentError("output array must not be aliased with an input array"))
-    return nothing
-end
-
-# `Dual`s from their values and partials, and partials added to `Dual`s; as callable structs
-# rather than closures so that they can be broadcast over GPU arrays
-struct _ToDual{T} end
-(::_ToDual{T})(v, ps...) where {T} = Dual{T}(v, ps)
-struct _AddPartials end
-(::_AddPartials)(d::Dual{T}, ps...) where {T} = Dual{T}(value(d), partials(d) + Partials(ps))
-
-_planes(X::AbstractArray{<:Any,3}, ::Val{K}) where {K} = ntuple(l -> view(X, :, :, l), Val(K))
-
-# Viewed as numbers, `A` is a `(N+1)m×k` matrix and `C` a `(N+1)m×n` one
-function _mul_dual_real!(C::AbstractVecOrMat{Dual{T,V,N}}, A, B, α, β) where {T,V,N}
-    mul!(reinterpret(V, C), reinterpret(V, _dense(A)), B, α, β)
-    return C
-end
-
-function _mul_real_dual!(C::AbstractMatrix{Dual{T,V,N}}, A, B, α, β) where {T,V,N}
-    m, (k, n) = size(A, 1), size(B)
-    Bs = _stacked_fields(B)
-    Cs = similar(Bs, m, n, N + 1)
-    mul!(reshape(Cs, m, n * (N + 1)), A, reshape(Bs, k, n * (N + 1)), α, false)
-    AB = Broadcast.broadcasted(_ToDual{T}(), _planes(Cs, Val(N + 1))...)
-    # `C` may be uninitialized if `β` is zero
-    iszero(β) ? (C .= AB) : (C .= AB .+ β .* C)
-    return C
-end
-
-# The fields of `y = A * x` are the `(N+1)×m` matrix `fields(x) * transpose(A)`
-function _mul_real_dual!(y::AbstractVector{Dual{T,V,N}}, A, x, α, β) where {T,V,N}
-    mul!(_fields(y), _fields(x), transpose(A), α, β)
-    return y
-end
-
-# The values of `A` times `B`, plus the partials of `A` times the values of `B`
-function _mul_dual_dual!(C::AbstractMatrix{Dual{T,V,N}}, A, B, α, β) where {T,V,N}
-    Ad = _dense(A)
-    m, (k, n) = size(A, 1), size(B)
-    Bs = reshape(_stacked_fields(B), k, n * (N + 1))
-    mul!(reinterpret(V, C), reinterpret(V, Ad), view(Bs, :, 1:n), α, β)
-    if N > 0
-        Cs = similar(Bs, m, n, N)
-        mul!(reshape(Cs, m, n * N), value.(Ad), view(Bs, :, (n + 1):(n * (N + 1))), α, false)
-        C .= _AddPartials().(C, _planes(Cs, Val(N))...)
+# Viewed as numbers, an `m×k` matrix of `Dual{T,V,N}` is an `(N+1)m×k` matrix of `V`, so its
+# product with a matrix of `V` is a product of matrices of `V`, computed with BLAS. LinearAlgebra
+# calls this method after unwrapping the factors (`tA`/`tB` record how), and its fallback for
+# matrices of `V` is generic, so that product goes through the 5-argument `mul!`.
+@static if VERSION >= v"1.13"
+    Base.@constprop :aggressive function LinearAlgebra.mul!(C::StridedMatrix{Dual{T,V,N}}, tA, tB, A::StridedMatrix{Dual{T,V,N}}, B::StridedMatrix{V}, α::Number, β::Number) where {T,V<:LinearAlgebra.BlasReal,N}
+        m, (k, n) = size(A, 1), tB == 'N' ? size(B) : reverse(size(B))
+        use_blas = tA == 'N' && tB in ('N', 'T', 'C') && size(A, 2) == k && size(C) == (m, n) &&
+            stride(A, 1) == stride(C, 1) == 1 && !(α isa Dual || β isa Dual) &&
+            # as for matrices of `V`, small square products are faster without BLAS
+            !(m == k == n <= 3) &&
+            # NaN-safe mode zeroes the product of a zero partial and a number that is not finite,
+            # which BLAS does not
+            (!NANSAFE_MODE_ENABLED || (isfinite(α) && isfinite(β) && all(isfinite, B)))
+        if use_blas
+            mul!(reinterpret(V, C), reinterpret(V, A), tB == 'N' ? B : transpose(B), α, β)
+            return C
+        end
+        return invoke(mul!, Tuple{AbstractVecOrMat,Any,Any,AbstractVecOrMat,AbstractVecOrMat,Number,Number}, C, tA, tB, A, B, α, β)
     end
-    return C
-end
-
-# NaN-safe mode zeroes the product of a zero partial and a value that is not finite, which BLAS
-# does not, so with such values we take LinearAlgebra's generic method
-_finite_values(X::AbstractArray{<:Dual}) = all(isfinite ∘ value, X)
-_finite_values(X::AbstractArray) = all(isfinite, X)
-
-function _generic_mul!(C::AbstractMatrix, A, B, α, β)
-    return invoke(mul!, Tuple{AbstractMatrix,AbstractVecOrMat,AbstractVecOrMat,Number,Number}, C, A, B, α, β)
-end
-function _generic_mul!(y::AbstractVector, A, x, α, β)
-    return invoke(mul!, Tuple{AbstractVector,AbstractVecOrMat,AbstractVector,Number,Number}, y, A, x, α, β)
-end
-
-function _blas_mul!(f!, C, A, B, α, β)
-    _check_mul(C, A, B)
-    if NANSAFE_MODE_ENABLED && !(_finite_values(A) && _finite_values(B))
-        return _generic_mul!(C, A, B, α, β)
-    end
-    return f!(C, A, B, α, β)
-end
-
-function LinearAlgebra.mul!(C::_DualOutMatrix{T,V,N}, A::_DualMatrix{T,V,N}, B::_BlasMatrix{V}, α::_BlasScalar, β::_BlasScalar) where {T,V<:LinearAlgebra.BlasReal,N}
-    return _blas_mul!(_mul_dual_real!, C, A, B, α, β)
-end
-function LinearAlgebra.mul!(C::_DualOutMatrix{T,V,N}, A::_BlasMatrix{V}, B::_DualMatrix{T,V,N}, α::_BlasScalar, β::_BlasScalar) where {T,V<:LinearAlgebra.BlasReal,N}
-    return _blas_mul!(_mul_real_dual!, C, A, B, α, β)
-end
-function LinearAlgebra.mul!(C::_DualOutMatrix{T,V,N}, A::_DualMatrix{T,V,N}, B::_DualMatrix{T,V,N}, α::_BlasScalar, β::_BlasScalar) where {T,V<:LinearAlgebra.BlasReal,N}
-    return _blas_mul!(_mul_dual_dual!, C, A, B, α, β)
-end
-function LinearAlgebra.mul!(y::_DualOutVector{T,V,N}, A::_DualMatrix{T,V,N}, x::StridedVector{V}, α::_BlasScalar, β::_BlasScalar) where {T,V<:LinearAlgebra.BlasReal,N}
-    return _blas_mul!(_mul_dual_real!, y, A, x, α, β)
-end
-function LinearAlgebra.mul!(y::_DualOutVector{T,V,N}, A::_BlasMatrix{V}, x::DenseVector{Dual{T,V,N}}, α::_BlasScalar, β::_BlasScalar) where {T,V<:LinearAlgebra.BlasReal,N}
-    return _blas_mul!(_mul_real_dual!, y, A, x, α, β)
 end
 
 # Functions in SpecialFunctions which return tuples #

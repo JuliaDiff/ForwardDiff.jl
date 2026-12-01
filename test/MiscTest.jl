@@ -220,72 +220,55 @@ end
 end
 
 @testset "matrix products with BLAS" begin
-    randdual(V, N, dims...) = ForwardDiff.Dual{TestTag,V,N}[ForwardDiff.Dual{TestTag}(rand(V), ntuple(_ -> rand(V), N)) for _ in CartesianIndices(dims)]
-    values_of(X) = eltype(X) <: ForwardDiff.Dual ? ForwardDiff.value.(X) : X
-    partials_of(X, i) = eltype(X) <: ForwardDiff.Dual ? ForwardDiff.partials.(X, i) : zero(X)
+    D(N, dims...) = ForwardDiff.Dual{TestTag,Float64,N}[ForwardDiff.Dual{TestTag}(rand(), ntuple(_ -> rand(), N)) for _ in CartesianIndices(dims)]
+    vals(X) = ForwardDiff.value.(X)
+    parts(X, i) = ForwardDiff.partials.(X, i)
 
-    function test_mul(C, A, B, α, β)
+    function test_mul(C, A, B, α = true, β = false)
         C0 = copy(C)
-        @test which(mul!, typeof.((C, A, B, α, β))).module === ForwardDiff
-        @test mul!(C, A, B, α, β) === C
-        # `C` may hold NaNs if `β` is zero
+        # `C` may be NaN if `β` is zero
         scaled(X, Y) = iszero(β) ? α * X : α * X + β * Y
-        @test ForwardDiff.value.(C) ≈ scaled(values_of(A) * values_of(B), ForwardDiff.value.(C0))
+        @test mul!(C, A, B, α, β) === C
+        @test vals(C) ≈ scaled(vals(A) * B, vals(C0))
         for i in 1:ForwardDiff.npartials(eltype(C))
-            ∂AB = partials_of(A, i) * values_of(B) + values_of(A) * partials_of(B, i)
-            @test ForwardDiff.partials.(C, i) ≈ scaled(∂AB, ForwardDiff.partials.(C0, i))
+            @test parts(C, i) ≈ scaled(parts(A, i) * B, parts(C0, i))
         end
     end
 
-    @testset "N = $N" for N in (0, 2)
-        m, k, n = 3, 4, 2
-        D(dims...) = randdual(Float64, N, dims...)
-        # `N = 0` only differs in how the fields are viewed
-        for β in (0.0, 0.5), wrap in (N == 0 ? (false,) : (false, true))
-            α = 2.0
-            C(dims...) = iszero(β) ? fill(ForwardDiff.Dual{TestTag}(NaN, ntuple(_ -> NaN, N)), dims...) : D(dims...)
-            # transposed and adjoint factors
-            fA(X) = wrap ? transpose(permutedims(X)) : X
-            fB(X) = wrap ? adjoint(permutedims(X)) : X
-            test_mul(C(m, n), fA(D(m, k)), fB(rand(k, n)), α, β)
-            test_mul(C(m, n), fA(rand(m, k)), fB(D(k, n)), α, β)
-            test_mul(C(m, n), fA(D(m, k)), fB(D(k, n)), α, β)
-            test_mul(C(m), fA(D(m, k)), rand(k), α, β)
-            test_mul(C(m), fB(rand(m, k)), D(k), α, β)
-        end
-        test_mul(D(m, n), view(rand(m + 1, k), 2:(m + 1), :), D(k, n), true, false)
-        test_mul(D(m, n), D(m, 0), D(0, n), true, false)
+    for N in (0, 2), (m, k, n) in ((2, 2, 2), (5, 3, 4)), β in (0, 0.5)
+        C() = iszero(β) ? fill(ForwardDiff.Dual{TestTag}(NaN, ntuple(_ -> NaN, N)), m, n) : D(N, m, n)
+        test_mul(C(), D(N, m, k), rand(k, n), 2, β)
+        test_mul(C(), D(N, m, k), transpose(rand(n, k)), 2, β)
+        test_mul(C(), D(N, m, k), rand(n, k)', 2, β)
+        test_mul(C(), transpose(D(N, k, m)), rand(k, n), 2, β)
     end
+    test_mul(view(D(2, 5, 3), 2:4, 1:2), view(D(2, 4, 6), 1:3, 2:5), view(rand(5, 3), 1:4, 1:2))
+    test_mul(view(D(2, 6, 2), 1:2:6, :), view(D(2, 3, 8), :, 1:2:8), rand(4, 2))
+    test_mul(D(2, 3, 2), D(2, 3, 0), rand(0, 2), π, 0.5)
+    test_mul(D(2, 3, 3), D(2, 3, 3), Symmetric(rand(3, 3)))
+    A32 = ForwardDiff.Dual{TestTag}.(rand(Float32, 3, 4), rand(Float32, 3, 4))
+    test_mul(similar(A32, 3, 2), A32, rand(Float32, 4, 2), 1//2)
 
-    A, B = randdual(Float32, 3, 3, 4), randdual(Float32, 3, 4, 2)
-    test_mul(randdual(Float32, 3, 3, 2), A, B, true, false)
-    @test ForwardDiff.value.(A * B) ≈ ForwardDiff.value.(A) * ForwardDiff.value.(B)
+    A, B, α = D(2, 3, 4), rand(4, 2), ForwardDiff.Dual{TestTag}(2.0, (1.0, 0.0))
+    C = mul!(D(2, 3, 2), A, B, α, false)
+    @test vals(C) ≈ 2 * vals(A) * B
+    @test parts(C, 1) ≈ (vals(A) + 2 * parts(A, 1)) * B
+    @test parts(C, 2) ≈ 2 * parts(A, 2) * B
 
-    D2(dims...) = randdual(Float64, 2, dims...)
-    @test_throws DimensionMismatch mul!(D2(3, 2), D2(3, 4), rand(5, 2))
-    @test_throws DimensionMismatch mul!(D2(2, 2), rand(3, 4), D2(4, 2))
-    @test_throws DimensionMismatch mul!(D2(3), rand(3, 4), D2(5))
-    A = D2(3, 3)
-    @test_throws ArgumentError mul!(A, A, rand(3, 3))
-    @test_throws ArgumentError mul!(A, rand(3, 3), transpose(A))
+    An = ForwardDiff.Dual{TestTag}.(ForwardDiff.Dual.(rand(3, 4), rand(3, 4)), ForwardDiff.Dual.(rand(3, 4), rand(3, 4)))
+    Cn = [sum(An[i, p] * B[p, j] for p in 1:4) for i in 1:3, j in 1:2]
+    @test reinterpret(Float64, An * B) ≈ reinterpret(Float64, Cn)
 
-    # `Dual` scalars take the generic path
-    A, B, α = D2(3, 4), rand(4, 2), ForwardDiff.Dual{TestTag}(2.0, (1.0, 0.0))
-    @test which(mul!, typeof.((D2(3, 2), A, B, α, false))).module === LinearAlgebra
-    C = mul!(D2(3, 2), A, B, α, false)
-    @test ForwardDiff.value.(C) ≈ 2 * ForwardDiff.value.(A) * B
-    @test ForwardDiff.partials.(C, 1) ≈ (ForwardDiff.value.(A) + 2 * ForwardDiff.partials.(A, 1)) * B
+    # the sizes are those of the `Dual` matrices
+    @test_throws r"DimensionMismatch.*\(3, ?4\)" mul!(D(2, 3, 2), D(2, 3, 4), rand(5, 2))
+    @test_throws r"DimensionMismatch.*\(3, 3\)" mul!(D(2, 3, 3), D(2, 3, 4), rand(4, 2))
 
     if ForwardDiff.NANSAFE_MODE_ENABLED
-        # zero partials times values that are not finite stay zero
-        A = ForwardDiff.Dual{TestTag}.([1.0 2.0; 3.0 4.0], 0.0)
-        B = [Inf 1.0; 1.0 1.0]
-        for (X, Y) in ((A, B), (B, A), (A, ForwardDiff.Dual{TestTag}.(B, 0.0)))
-            C = X * Y
-            Cg = invoke(mul!, Tuple{AbstractMatrix,AbstractVecOrMat,AbstractVecOrMat,Number,Number}, similar(C), X, Y, true, false)
-            @test isequal(ForwardDiff.value.(C), ForwardDiff.value.(Cg))
-            @test iszero(ForwardDiff.partials.(C, 1))
-        end
+        # zero partials times numbers that are not finite stay zero
+        A, C = ForwardDiff.Dual{TestTag}.(rand(2, 3), 0.0), ForwardDiff.Dual{TestTag}.(rand(2, 2), 0.0)
+        @test iszero(parts(A * [Inf 1.0; 1.0 1.0; 1.0 1.0], 1))
+        @test iszero(parts(mul!(similar(C), A, ones(3, 2), Inf, false), 1))
+        @test iszero(parts(mul!(C, A, ones(3, 2), true, Inf), 1))
     end
 end
 
