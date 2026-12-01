@@ -873,6 +873,31 @@ function _eigen_hermitian(A::DualMatrixRealComplex{T,<:Real,N}) where {T,N}
     return Eigen(_to_duals(Val(T), λ, λ_partials), _to_duals(Val(T), Q, Q_partials))
 end
 
+# Matrix products with BLAS #
+#---------------------------#
+
+# Viewed as numbers, an `m×k` matrix of `Dual{T,V,N}` is an `(N+1)m×k` matrix of `V`, so its
+# product with a matrix of `V` is a product of matrices of `V`, computed with BLAS. LinearAlgebra
+# calls this method after unwrapping the factors (`tA`/`tB` record how), and its fallback for
+# matrices of `V` is generic, so that product goes through the 5-argument `mul!`.
+@static if VERSION >= v"1.13"
+    Base.@constprop :aggressive function LinearAlgebra.mul!(C::StridedMatrix{Dual{T,V,N}}, tA, tB, A::StridedMatrix{Dual{T,V,N}}, B::StridedMatrix{V}, α::Number, β::Number) where {T,V<:LinearAlgebra.BlasReal,N}
+        m, (k, n) = size(A, 1), tB == 'N' ? size(B) : reverse(size(B))
+        use_blas = tA == 'N' && tB in ('N', 'T', 'C') && size(A, 2) == k && size(C) == (m, n) &&
+            stride(A, 1) == stride(C, 1) == 1 && !(α isa Dual || β isa Dual) &&
+            # as for matrices of `V`, small square products are faster without BLAS
+            !(m == k == n <= 3) &&
+            # NaN-safe mode zeroes the product of a zero partial and a number that is not finite,
+            # which BLAS does not
+            (!NANSAFE_MODE_ENABLED || (isfinite(α) && isfinite(β) && all(isfinite, B)))
+        if use_blas
+            mul!(reinterpret(V, C), reinterpret(V, A), tB == 'N' ? B : transpose(B), α, β)
+            return C
+        end
+        return invoke(mul!, Tuple{AbstractVecOrMat,Any,Any,AbstractVecOrMat,AbstractVecOrMat,Number,Number}, C, tA, tB, A, B, α, β)
+    end
+end
+
 # Functions in SpecialFunctions which return tuples #
 # Their derivatives are not defined in DiffRules    #
 #---------------------------------------------------#
