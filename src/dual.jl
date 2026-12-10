@@ -448,7 +448,7 @@ function Base.promote_rule(::Type{Dual{T,A,N}},
     return Dual{T,promote_type(A, B),N}
 end
 
-# promote_type checks both argument orders for Real and Dual.
+# No method with `Real` first: `promote_type` tries both argument orders, and such a method causes many invalidations
 Base.promote_rule(::Type{Dual{T,V,N}}, ::Type{R}) where {T,V,N,R<:Real} = Dual{T,promote_type(V, R),N}
 
 for R in (AbstractIrrational, BigFloat, Bool)
