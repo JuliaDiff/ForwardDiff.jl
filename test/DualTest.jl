@@ -419,6 +419,7 @@ ForwardDiff.:≺(::Type{OuterTestTag}, ::Type{TestTag}) = false
     @test promote_type(Dual{TestTag,V,N}, V) == Dual{TestTag,V,N}
     @test promote_type(Dual{TestTag,V,N}, WIDE_T) == Dual{TestTag,WIDE_T,N}
     @test promote_type(WIDE_T, Dual{TestTag,V,N}) == Dual{TestTag,WIDE_T,N}
+    @test promote_type(WIDE_T, Dual{TestTag,Dual{TestTag,V,M},N}) == Dual{TestTag,Dual{TestTag,WIDE_T,M},N}
     @test promote_type(Dual{TestTag,WIDE_T,N}, V) == Dual{TestTag,WIDE_T,N}
     @test promote_type(Dual{TestTag,V,N}, Dual{TestTag,V,N}) == Dual{TestTag,V,N}
     @test promote_type(Dual{TestTag,V,N}, Dual{TestTag,WIDE_T,N}) == Dual{TestTag,WIDE_T,N}
@@ -427,6 +428,7 @@ ForwardDiff.:≺(::Type{OuterTestTag}, ::Type{TestTag}) = false
     # issue #322
     @test promote_type(Bool, Dual{TestTag,V,N}) == Dual{TestTag,promote_type(Bool, V),N}
     @test promote_type(BigFloat, Dual{TestTag,V,N}) == Dual{TestTag,promote_type(BigFloat, V),N}
+    @test promote_type(typeof(π), Dual{TestTag,V,N}) == Dual{TestTag,promote_type(typeof(π), V),N}
 
     WIDE_FDNUM = convert(Dual{TestTag,WIDE_T,N}, FDNUM)
     WIDE_NESTED_FDNUM = convert(Dual{TestTag,Dual{TestTag,WIDE_T,M},N}, NESTED_FDNUM)

@@ -451,18 +451,11 @@ end
 # No method with `Real` first: `promote_type` tries both argument orders, and such a method causes many invalidations
 Base.promote_rule(::Type{Dual{T,V,N}}, ::Type{R}) where {T,V,N,R<:Real} = Dual{T,promote_type(V, R),N}
 
-for R in (AbstractIrrational, BigFloat, Bool)
-    if isconcretetype(R) # issue #322
-        @eval begin
-            Base.promote_rule(::Type{$R}, ::Type{Dual{T,V,N}}) where {T,V,N} = Dual{T,promote_type($R, V),N}
-            Base.promote_rule(::Type{Dual{T,V,N}}, ::Type{$R}) where {T,V,N} = Dual{T,promote_type(V, $R),N}
-        end
-    else
-        @eval begin
-            Base.promote_rule(::Type{R}, ::Type{Dual{T,V,N}}) where {R<:$R,T,V,N} = Dual{T,promote_type(R, V),N}
-            Base.promote_rule(::Type{Dual{T,V,N}}, ::Type{R}) where {T,V,N,R<:$R} = Dual{T,promote_type(V, R),N}
-        end
-    end
+# Base defines promotion rules with these types first. Specialize the second
+# argument so these methods take precedence when promoting with a Dual (#322).
+Base.promote_rule(::Type{R}, ::Type{Dual{T,V,N}}) where {R<:AbstractIrrational,T,V,N} = Dual{T,promote_type(R, V),N}
+for R in (BigFloat, Bool)
+    @eval Base.promote_rule(::Type{$R}, ::Type{Dual{T,V,N}}) where {T,V,N} = Dual{T,promote_type($R, V),N}
 end
 
 @inline Base.convert(::Type{Dual{T,V,N}}, d::Dual{T}) where {T,V,N} = Dual{T}(V(value(d)), convert(Partials{N,V}, partials(d)))
