@@ -305,8 +305,10 @@ end
 
 Base.copy(d::Dual) = d
 
-Base.eps(d::Dual) = eps(value(d))
-Base.eps(::Type{D}) where {D<:Dual} = eps(valtype(D))
+for op in (:eps, :typemin, :typemax, :floatmin, :floatmax, :maxintfloat)
+    @eval Base.$op(d::Dual) = $op(d.value)
+    @eval Base.$op(::Type{<:Dual{T,V}}) where {T,V} = $op(V)
+end
 
 # The `base` keyword was added in Julia 1.8:
 # https://github.com/JuliaLang/julia/pull/42428
@@ -450,18 +452,14 @@ function Base.promote_rule(::Type{Dual{T,A,N}},
     return Dual{T,promote_type(A, B),N}
 end
 
-for R in (AbstractIrrational, Real, BigFloat, Bool)
-    if isconcretetype(R) # issue #322
-        @eval begin
-            Base.promote_rule(::Type{$R}, ::Type{Dual{T,V,N}}) where {T,V,N} = Dual{T,promote_type($R, V),N}
-            Base.promote_rule(::Type{Dual{T,V,N}}, ::Type{$R}) where {T,V,N} = Dual{T,promote_type(V, $R),N}
-        end
-    else
-        @eval begin
-            Base.promote_rule(::Type{R}, ::Type{Dual{T,V,N}}) where {R<:$R,T,V,N} = Dual{T,promote_type(R, V),N}
-            Base.promote_rule(::Type{Dual{T,V,N}}, ::Type{R}) where {T,V,N,R<:$R} = Dual{T,promote_type(V, R),N}
-        end
-    end
+# No method with `Real` first: `promote_type` tries both argument orders, and such a method causes many invalidations
+Base.promote_rule(::Type{Dual{T,V,N}}, ::Type{R}) where {T,V,N,R<:Real} = Dual{T,promote_type(V, R),N}
+
+# Base defines promotion rules with these types first. Specialize the second
+# argument so these methods take precedence when promoting with a Dual (#322).
+Base.promote_rule(::Type{R}, ::Type{Dual{T,V,N}}) where {R<:AbstractIrrational,T,V,N} = Dual{T,promote_type(R, V),N}
+for R in (BigFloat, Bool)
+    @eval Base.promote_rule(::Type{$R}, ::Type{Dual{T,V,N}}) where {T,V,N} = Dual{T,promote_type($R, V),N}
 end
 
 @inline Base.convert(::Type{Dual{T,V,N}}, d::Dual{T}) where {T,V,N} = Dual{T}(V(value(d)), convert(Partials{N,V}, partials(d)))
@@ -478,7 +476,7 @@ Base.float(d::Dual) = convert(float(typeof(d)), d)
 ###################################
 
 for (M, f, arity) in DiffRules.diffrules(filter_modules = nothing)
-    if (M, f) in ((:Base, :^), (:NaNMath, :pow), (:Base, :/), (:Base, :+), (:Base, :-), (:Base, :sin), (:Base, :cos))
+    if (M, f) in ((:Base, :^), (:NaNMath, :pow), (:Base, :/), (:Base, :+), (:Base, :-), (:Base, :sin), (:Base, :cos), (:Base, :min), (:Base, :max))
         continue  # Skip methods which we define elsewhere.
     elseif !(isdefined(@__MODULE__, M) && isdefined(getfield(@__MODULE__, M), f))
         continue  # Skip rules for methods not defined in the current scope
@@ -546,6 +544,13 @@ end
         Dual{Ty}(divv, -(divv / v) * partials(y))
     end
 )
+
+# min/max #
+#---------#
+
+# Consistent with `isless` (also on ties in value), and propagate NaN like `min`/`max` on floats; see issue #868
+@inline Base.min(x::D, y::D) where {D<:Dual} = ifelse(isnan(x) | (!isnan(y) & !isless(y, x)), x, y)
+@inline Base.max(x::D, y::D) where {D<:Dual} = ifelse(isnan(x) | (!isnan(y) & !isless(x, y)), x, y)
 
 # exponentiation #
 #----------------#
@@ -843,12 +848,6 @@ function Base.show(io::IO, d::Dual{T,V,N}) where {T,V,N}
         print(io, ",", partials(d, i))
     end
     print(io, ")")
-end
-
-for op in (:(Base.typemin), :(Base.typemax), :(Base.floatmin), :(Base.floatmax))
-    @eval function $op(::Type{ForwardDiff.Dual{T,V,N}}) where {T,V,N}
-        ForwardDiff.Dual{T,V,N}($op(V))
-    end
 end
 
 Printf.tofloat(d::Dual) = Printf.tofloat(value(d))
