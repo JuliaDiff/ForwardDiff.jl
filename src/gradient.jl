@@ -16,7 +16,7 @@ Set `check` to `Val{false}()` to disable tag checking. This can lead to perturba
 function gradient(f::F, x::AbstractArray, cfg::GradientConfig{T} = GradientConfig(f, x), ::Val{CHK}=Val{true}()) where {F, T, CHK}
     require_one_based_indexing(x)
     CHK && checktag(T, f, x)
-    if chunksize(cfg) == structural_length(x)
+    if chunksize(cfg) >= structural_length(x)
         return vector_mode_gradient(f, x, cfg)
     else
         return chunk_mode_gradient(f, x, cfg)
@@ -35,7 +35,7 @@ This method assumes that `isa(f(x), Real)`.
 function gradient!(result::Union{AbstractArray,DiffResult}, f::F, x::AbstractArray, cfg::GradientConfig{T} = GradientConfig(f, x), ::Val{CHK}=Val{true}()) where {T, CHK, F}
     result isa DiffResult ? require_one_based_indexing(x) : require_one_based_indexing(result, x)
     CHK && checktag(T, f, x)
-    if chunksize(cfg) == structural_length(x)
+    if chunksize(cfg) >= structural_length(x)
         vector_mode_gradient!(result, f, x, cfg)
     else
         chunk_mode_gradient!(result, f, x, cfg)
@@ -58,7 +58,13 @@ end
 
 function extract_gradient!(::Type{T}, result::DiffResult, dual::Dual) where {T}
     result = DiffResults.value!(result, value(T, dual))
-    result = DiffResults.gradient!(result, partials(T, dual))
+    grad = DiffResults.gradient(result)
+    if npartials(dual) == length(grad)
+        result = DiffResults.gradient!(result, partials(T, dual))
+    else
+        # the chunk is larger than the input: copy only the partials that belong to it
+        extract_gradient!(T, grad, dual)
+    end
     return result
 end
 

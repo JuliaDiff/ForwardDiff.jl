@@ -347,4 +347,26 @@ end
     end
 end
 
+@testset "chunk size larger than the input" begin
+    # A chunk larger than the input is allowed: the unused partials are left at zero
+    g(x) = sum(abs2, x) + prod(x)
+    for n in 1:5, c in (n + 1, 8)
+        x = rand(n)
+        expected = ForwardDiff.gradient(g, x)
+        cfg = ForwardDiff.GradientConfig(g, x, ForwardDiff.Chunk{c}())
+        @test ForwardDiff.gradient(g, x, cfg) ≈ expected
+        out = similar(x)
+        @test ForwardDiff.gradient!(out, g, x, cfg) === out
+        @test out ≈ expected
+        res = DiffResults.GradientResult(x)
+        ForwardDiff.gradient!(res, g, x, cfg)
+        @test DiffResults.value(res) ≈ g(x)
+        @test DiffResults.gradient(res) ≈ expected
+    end
+    # structured input: chunk compared with the structural length
+    U = UpperTriangular(rand(2, 2))
+    cfg = ForwardDiff.GradientConfig(sum, U, ForwardDiff.Chunk{8}())
+    @test ForwardDiff.gradient(sum, U, cfg) == UpperTriangular(ones(2, 2))
+end
+
 end # module

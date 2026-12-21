@@ -96,6 +96,13 @@ that ForwardDiff's heuristic depends only on the input dimension, whereas in rea
 optimal chunk size will also depend on the target function. The second is that ForwardDiff's
 heuristic is inherently type-unstable, which can cause the entire call to be type-unstable.
 
+The chunk size may be larger than the input dimension. In that case ForwardDiff evaluates the
+target function once, with the partials beyond the input dimension left at zero. This lets a
+single static chunk size, such as `Chunk{8}()`, serve every input dimension up to 8, so the
+configuration type, and therefore the whole call, stays concrete when the input dimension is
+only known at run time. The cost is the unused partials carried through each evaluation, so
+keep the chunk size close to the largest input dimension you expect.
+
 If your input dimension is a runtime variable, you can rely on ForwardDiff's heuristic
 without sacrificing type stability by manually asserting the output type, or - even better -
 by using the in-place API functions:
