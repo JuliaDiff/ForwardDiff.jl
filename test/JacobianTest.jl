@@ -424,4 +424,52 @@ end
     @test jac == Diagonal([der, der, der])
 end
 
+@testset "chunk size larger than the input" begin
+    # A chunk larger than the input is allowed: the unused partials are left at zero
+    h(x) = [sum(abs2, x), prod(x), x[1] * x[end]]
+    function h!(y, x)
+        y[1] = sum(abs2, x)
+        y[2] = prod(x)
+        y[3] = x[1] * x[end]
+        return y
+    end
+    for n in 1:5, c in (n + 1, 8)
+        x = rand(n)
+        expected = ForwardDiff.jacobian(h, x)
+        cfg = ForwardDiff.JacobianConfig(h, x, ForwardDiff.Chunk{c}())
+        J = ForwardDiff.jacobian(h, x, cfg)
+        @test size(J) == (3, n)
+        @test J ≈ expected
+        out = zeros(3, n)
+        ForwardDiff.jacobian!(out, h, x, cfg)
+        @test out ≈ expected
+        res = DiffResults.JacobianResult(zeros(3), x)
+        ForwardDiff.jacobian!(res, h, x, cfg)
+        @test DiffResults.value(res) ≈ h(x)
+        @test DiffResults.jacobian(res) ≈ expected
+
+        y = zeros(3)
+        cfg! = ForwardDiff.JacobianConfig(h!, y, x, ForwardDiff.Chunk{c}())
+        J = ForwardDiff.jacobian(h!, y, x, cfg!)
+        @test size(J) == (3, n)
+        @test J ≈ expected
+        @test y ≈ h(x)
+        out = zeros(3, n)
+        ForwardDiff.jacobian!(out, h!, y, x, cfg!)
+        @test out ≈ expected
+        res = DiffResults.JacobianResult(zeros(3), x)
+        ForwardDiff.jacobian!(res, h!, y, x, cfg!)
+        @test DiffResults.value(res) ≈ h(x)
+        @test DiffResults.jacobian(res) ≈ expected
+    end
+
+    # One static chunk gives a concrete config type for every input length up to that chunk,
+    # so a caller whose input length is only known at run time infers concretely
+    makecfg(x) = ForwardDiff.JacobianConfig(nothing, x, ForwardDiff.Chunk{8}())
+    @test isconcretetype(Base.promote_op(makecfg, Vector{Float64}))
+    jac8(x) = ForwardDiff.jacobian(h, x, makecfg(x), Val{false}())
+    x = rand(3)
+    @test (@inferred jac8(x)) ≈ ForwardDiff.jacobian(h, x)
+end
+
 end # module

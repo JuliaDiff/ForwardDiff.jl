@@ -174,4 +174,24 @@ end
     @test iszero(hessian_allocs())
 end
 
+@testset "chunk size larger than the input" begin
+    # A chunk larger than the input is allowed: the unused partials are left at zero
+    q(x) = sum(abs2, x) * prod(x)
+    for n in 1:4, c in (n + 1, 8)
+        x = rand(n)
+        expected = ForwardDiff.hessian(q, x)
+        cfg = ForwardDiff.HessianConfig(q, x, ForwardDiff.Chunk{c}())
+        @test ForwardDiff.hessian(q, x, cfg) ≈ expected
+        out = zeros(n, n)
+        ForwardDiff.hessian!(out, q, x, cfg)
+        @test out ≈ expected
+        res = DiffResults.HessianResult(x)
+        rcfg = ForwardDiff.HessianConfig(q, res, x, ForwardDiff.Chunk{c}())
+        ForwardDiff.hessian!(res, q, x, rcfg)
+        @test DiffResults.value(res) ≈ q(x)
+        @test DiffResults.gradient(res) ≈ ForwardDiff.gradient(q, x)
+        @test DiffResults.hessian(res) ≈ expected
+    end
+end
+
 end # module

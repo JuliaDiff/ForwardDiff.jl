@@ -16,7 +16,7 @@ Set `check` to `Val{false}()` to disable tag checking. This can lead to perturba
 function gradient(f::F, x::AbstractArray, cfg::GradientConfig{T} = GradientConfig(f, x), ::Val{CHK}=Val{true}()) where {F, T, CHK}
     require_one_based_indexing(x)
     CHK && checktag(T, f, x)
-    if chunksize(cfg) == structural_length(x)
+    if chunksize(cfg) >= structural_length(x)
         return vector_mode_gradient(f, x, cfg)
     else
         return chunk_mode_gradient(f, x, cfg)
@@ -35,7 +35,7 @@ This method assumes that `isa(f(x), Real)`.
 function gradient!(result::Union{AbstractArray,DiffResult}, f::F, x::AbstractArray, cfg::GradientConfig{T} = GradientConfig(f, x), ::Val{CHK}=Val{true}()) where {T, CHK, F}
     result isa DiffResult ? require_one_based_indexing(x) : require_one_based_indexing(result, x)
     CHK && checktag(T, f, x)
-    if chunksize(cfg) == structural_length(x)
+    if chunksize(cfg) >= structural_length(x)
         vector_mode_gradient!(result, f, x, cfg)
     else
         chunk_mode_gradient!(result, f, x, cfg)
@@ -56,14 +56,22 @@ function extract_gradient!(::Type{T}, result::DiffResult, y::Real) where {T}
     return result
 end
 
-function extract_gradient!(::Type{T}, result::DiffResult, dual::Dual) where {T}
+# A `Dual` with another tag (e.g. from an outer differentiation) is constant in this perturbation, so it takes the `Real`
+# methods above: its gradient is zero
+function extract_gradient!(::Type{T}, result::DiffResult, dual::Dual{T}) where {T}
     result = DiffResults.value!(result, value(T, dual))
-    result = DiffResults.gradient!(result, partials(T, dual))
+    grad = DiffResults.gradient(result)
+    if npartials(dual) == length(grad)
+        result = DiffResults.gradient!(result, partials(T, dual))
+    else
+        # the chunk is larger than the input: copy only the partials that belong to it
+        extract_gradient!(T, grad, dual)
+    end
     return result
 end
 
 extract_gradient!(::Type{T}, result::AbstractArray, y::Real) where {T} = fill!(result, zero(y))
-function extract_gradient!(::Type{T}, result::AbstractArray, dual::Dual) where {T}
+function extract_gradient!(::Type{T}, result::AbstractArray, dual::Dual{T}) where {T}
     idxs = structural_eachindex(result)
     for (i, idx) in zip(1:npartials(dual), idxs)
         result[idx] = partials(T, dual, i)
