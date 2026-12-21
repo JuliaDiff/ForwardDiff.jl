@@ -56,7 +56,9 @@ function extract_gradient!(::Type{T}, result::DiffResult, y::Real) where {T}
     return result
 end
 
-function extract_gradient!(::Type{T}, result::DiffResult, dual::Dual) where {T}
+# A `Dual` with another tag (e.g. from an outer differentiation) is constant in this perturbation, so it takes the `Real`
+# methods above: its gradient is zero
+function extract_gradient!(::Type{T}, result::DiffResult, dual::Dual{T}) where {T}
     result = DiffResults.value!(result, value(T, dual))
     grad = DiffResults.gradient(result)
     if npartials(dual) == length(grad)
@@ -69,7 +71,7 @@ function extract_gradient!(::Type{T}, result::DiffResult, dual::Dual) where {T}
 end
 
 extract_gradient!(::Type{T}, result::AbstractArray, y::Real) where {T} = fill!(result, zero(y))
-function extract_gradient!(::Type{T}, result::AbstractArray, dual::Dual) where {T}
+function extract_gradient!(::Type{T}, result::AbstractArray, dual::Dual{T}) where {T}
     idxs = structural_eachindex(result)
     for (i, idx) in zip(1:npartials(dual), idxs)
         result[idx] = partials(T, dual, i)

@@ -369,4 +369,29 @@ end
     @test ForwardDiff.gradient(sum, U, cfg) == UpperTriangular(ones(2, 2))
 end
 
+@testset "output that is a Dual of an outer tag" begin
+    # f ignores x and returns a Dual of the outer differentiation: its gradient is zero,
+    # and every entry of a preallocated result must be overwritten
+    function outer(t, n, c, mode)
+        x = fill(t, n)
+        f(x) = t
+        cfg = ForwardDiff.GradientConfig(f, x, ForwardDiff.Chunk{c}())
+        if mode === :diffresult
+            r = DiffResults.GradientResult(x)
+            fill!(DiffResults.gradient(r), t)
+            ForwardDiff.gradient!(r, f, x, cfg)
+            return sum(DiffResults.gradient(r))
+        elseif mode === :array
+            g = fill(t, n)
+            ForwardDiff.gradient!(g, f, x, cfg)
+            return sum(g)
+        else
+            return sum(ForwardDiff.gradient(f, x, cfg))
+        end
+    end
+    for (n, c) in ((2, 2), (2, 4), (4, 2)), mode in (:diffresult, :array, :allocating)
+        @test ForwardDiff.derivative(t -> outer(t, n, c, mode), 2.0) == 0.0
+    end
+end
+
 end # module
