@@ -219,4 +219,74 @@ end
     @test B_mmatrix == B
 end
 
+struct InnerTestTag end
+
+@testset "matrix products with BLAS" begin
+    dual(N) = ForwardDiff.Dual{TestTag}(rand(), ntuple(_ -> rand(), N))
+    inner() = ForwardDiff.Dual{InnerTestTag}(rand(), rand())
+    nested(N) = ForwardDiff.Dual{TestTag}(inner(), ntuple(_ -> inner(), N))
+    D(N, dims...) = typeof(dual(N))[dual(N) for _ in CartesianIndices(dims)]
+    Dn(N, dims...) = typeof(nested(N))[nested(N) for _ in CartesianIndices(dims)]
+    # the numbers a `Dual` is made of, in memory order
+    leaves(x::Real) = (x,)
+    leaves(x::ForwardDiff.Dual) = (leaves(x.value)..., mapreduce(leaves, (a, b) -> (a..., b...), x.partials.values; init = ())...)
+    part(X, i) = typeof(leaves(zero(eltype(X)))[i])[leaves(x)[i] for x in X]
+
+    function test_mul(C, A, B, α = true, β = false)
+        C0 = copy(C)
+        # `C` may be NaN if `β` is zero
+        scaled(X, Y) = iszero(β) ? α * X : α * X + β * Y
+        @test mul!(C, A, B, α, β) === C
+        for i in eachindex(leaves(first(C)))
+            @test part(C, i) ≈ scaled(part(A, i) * B, part(C0, i))
+        end
+    end
+
+    for (M, N) in ((D, 0), (D, 2), (Dn, 2)), (m, k, n) in ((2, 2, 2), (5, 3, 4)), β in (0, 0.5)
+        C() = iszero(β) ? M(N, m, n) .* NaN : M(N, m, n)
+        test_mul(C(), M(N, m, k), rand(k, n), 2, β)
+        test_mul(C(), M(N, m, k), transpose(rand(n, k)), 2, β)
+        test_mul(C(), M(N, m, k), rand(n, k)', 2, β)
+        test_mul(C(), transpose(M(N, k, m)), rand(k, n), 2, β)
+    end
+    for M in (D, Dn)
+        test_mul(view(M(2, 5, 3), 2:4, 1:2), view(M(2, 4, 6), 1:3, 2:5), view(rand(5, 3), 1:4, 1:2), 2, 0.5)
+        test_mul(view(M(2, 3, 4), :, 2:3), view(M(2, 4, 8), 2:4, 1:2:8), rand(4, 2))
+        test_mul(view(M(2, 5, 2, 3), 2:4, :, 2), view(M(2, 4, 3, 4), 2:4, 2, :), rand(4, 2))
+        test_mul(view(M(2, 6, 2), 1:2:6, :), view(M(2, 3, 8), :, 1:2:8), rand(4, 2))
+    end
+    test_mul(D(2, 3, 2), D(2, 3, 0), rand(0, 2), π, 0.5)
+    test_mul(D(2, 3, 3), D(2, 3, 3), Symmetric(rand(3, 3)))
+    test_mul(Dn(2, 3, 2), Dn(2, 3, 4), rand(Float32, 4, 2))
+    A32 = ForwardDiff.Dual{TestTag}.(rand(Float32, 3, 4), rand(Float32, 3, 4))
+    test_mul(similar(A32, 3, 2), A32, rand(Float32, 4, 2), 1//2)
+
+    @static if VERSION >= v"1.13"
+        # BLAS needs strided matrices: without them the products are correct, but slow
+        for P in (D(2, 5, 6), Dn(2, 5, 6)), X in (P, view(P, :, 2:4), view(P, 2:4, 2:4), view(P, 2:4, 1:2:6))
+            Xs = ForwardDiff._reinterpret_leaves(Float64, X)
+            @test Xs isa StridedMatrix{Float64}
+            @test vec(Xs) == collect(Iterators.flatten(leaves.(X)))
+        end
+    end
+
+    A, B, α = D(2, 3, 4), rand(4, 2), ForwardDiff.Dual{TestTag}(2.0, (1.0, 0.0))
+    C = mul!(D(2, 3, 2), A, B, α, false)
+    @test part(C, 1) ≈ 2 * part(A, 1) * B
+    @test part(C, 2) ≈ (part(A, 1) + 2 * part(A, 2)) * B
+    @test part(C, 3) ≈ 2 * part(A, 3) * B
+
+    # the sizes are those of the `Dual` matrices
+    @test_throws r"DimensionMismatch.*\(3, ?4\)" mul!(D(2, 3, 2), D(2, 3, 4), rand(5, 2))
+    @test_throws r"DimensionMismatch.*\(3, 3\)" mul!(D(2, 3, 3), D(2, 3, 4), rand(4, 2))
+
+    if ForwardDiff.NANSAFE_MODE_ENABLED
+        # zero partials times numbers that are not finite stay zero
+        A, C = ForwardDiff.Dual{TestTag}.(rand(2, 3), 0.0), ForwardDiff.Dual{TestTag}.(rand(2, 2), 0.0)
+        @test iszero(part(A * [Inf 1.0; 1.0 1.0; 1.0 1.0], 2))
+        @test iszero(part(mul!(similar(C), A, ones(3, 2), Inf, false), 2))
+        @test iszero(part(mul!(C, A, ones(3, 2), true, Inf), 2))
+    end
+end
+
 end # module

@@ -869,6 +869,53 @@ function _eigen_hermitian(A::DualMatrixRealComplex{T,<:Real,N}) where {T,N}
     return Eigen(_to_duals(Val(T), λ, λ_partials), _to_duals(Val(T), Q, Q_partials))
 end
 
+# Matrix products with BLAS #
+#---------------------------#
+
+# Viewed as numbers, an `m×k` matrix of `Dual`s made of `p` numbers of type `S` each (`p = N+1` for
+# `Dual{T,S,N}`, and more for nested `Dual`s) is a `pm×k` matrix of `S`, so its product with a matrix
+# of `S` is a product of matrices of `S`, computed with BLAS. LinearAlgebra calls this method after
+# unwrapping the factors (`tA`/`tB` record how), and its fallback for matrices of `S` is generic, so
+# that product goes through the 5-argument `mul!`.
+@static if VERSION >= v"1.13"
+    _leaftype(::Type{V}) where {V} = V
+    _leaftype(::Type{Dual{T,V,N}}) where {T,V,N} = _leaftype(V)
+
+    _reinterpret_leaves(::Type{S}, X::AbstractMatrix) where {S} = reinterpret(S, X)
+    # `reinterpret` of a view of some of the rows is not strided, but a view of `reinterpret` is
+    function _reinterpret_leaves(::Type{S}, X::SubArray{D,2,<:Any,<:Tuple{AbstractUnitRange,Vararg}}) where {S,D<:Dual}
+        p = sizeof(D) ÷ sizeof(S)
+        i, js... = parentindices(X)
+        return view(reinterpret(S, parent(X)), (p * (first(i) - 1) + 1):(p * last(i)), js...)
+    end
+
+    # Returns whether the product was computed, i.e. whether `C` and `A` are strided matrices of `S`.
+    # Not inlined, as otherwise the generic products of small views below are slower and allocate
+    @noinline function _blas_mul!(C, A, tB, B::StridedMatrix{S}, α, β) where {S}
+        Cs, As = _reinterpret_leaves(S, C), _reinterpret_leaves(S, A)
+        Cs isa StridedMatrix && As isa StridedMatrix || return false
+        mul!(Cs, As, tB == 'N' ? B : transpose(B), α, β)
+        return true
+    end
+
+    # Constant propagation keeps `tA` and `tB` constant through the `invoke`, which LinearAlgebra's
+    # 2×2 and 3×3 kernels need to be fast and not allocate
+    Base.@constprop :aggressive function LinearAlgebra.mul!(C::StridedMatrix{D}, tA, tB, A::StridedMatrix{D}, B::StridedMatrix{S}, α::Number, β::Number) where {D<:Dual,S<:LinearAlgebra.BlasReal}
+        if _leaftype(D) === S
+            m, (k, n) = size(A, 1), tB == 'N' ? size(B) : reverse(size(B))
+            use_blas = tA == 'N' && tB in ('N', 'T', 'C') && size(A, 2) == k && size(C) == (m, n) &&
+                !(α isa Dual || β isa Dual) &&
+                # as for matrices of `S`, small square products are faster without BLAS
+                !(m == k == n <= 3) &&
+                # NaN-safe mode zeroes the product of a zero partial and a number that is not finite,
+                # which BLAS does not
+                (!NANSAFE_MODE_ENABLED || (isfinite(α) && isfinite(β) && all(isfinite, B)))
+            use_blas && _blas_mul!(C, A, tB, B, α, β) && return C
+        end
+        return invoke(mul!, Tuple{AbstractVecOrMat,Any,Any,AbstractVecOrMat,AbstractVecOrMat,Number,Number}, C, tA, tB, A, B, α, β)
+    end
+end
+
 # Functions in SpecialFunctions which return tuples #
 # Their derivatives are not defined in DiffRules    #
 #---------------------------------------------------#
