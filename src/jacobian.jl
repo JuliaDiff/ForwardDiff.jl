@@ -92,9 +92,30 @@ jacobian(f, x::Real) = throw(DimensionMismatch("jacobian(f, x) expects that x is
 # result extraction #
 #####################
 
+# Copies the `N` partials of `ydual` to the consecutive columns `cols` of `result` and returns `true`. This is done for
+# plain arrays and a full chunk, reading every `Dual` once whereas broadcasting reads all of it for each partial. For
+# everything else (other array types such as GPU arrays, a remainder chunk, mismatched shapes, a `result` that shares
+# memory with `ydual`) it returns `false` and the caller broadcasts.
+copy_partials!(::Type, result, ydual, cols, n) = false
+@generated function copy_partials!(::Type{T}, result::Matrix, ydual::Vector{Dual{T,V,N}}, cols, n) where {T,V,N}
+    isbitstype(V) || return :(false)
+    stores = [:(result[i, offset + $j] = values[$j]) for j in 1:N]
+    return quote
+        n == $N && length(cols) == $N && size(result, 1) == length(ydual) && checkbounds(Bool, result, :, cols) &&
+            !Base.mightalias(result, ydual) || return false
+        offset = first(cols) - 1
+        @inbounds for i in eachindex(ydual)
+            values = ydual[i].partials.values
+            $(stores...)
+        end
+        return true
+    end
+end
+
 function extract_jacobian!(::Type{T}, result::AbstractArray, ydual::AbstractArray, n) where {T}
     out_reshaped = result isa AbstractMatrix ? result : reshape(result, length(ydual), n)
     ydual_reshaped = vec(ydual)
+    copy_partials!(T, out_reshaped, ydual_reshaped, axes(out_reshaped, 2), n) && return result
     # Use closure to avoid GPU broadcasting with Type
     partials_wrap(ydual, nrange) = partials(T, ydual, nrange)
     out_reshaped .= partials_wrap.(ydual_reshaped, transpose(1:n))
@@ -111,6 +132,7 @@ function extract_jacobian_chunk!(::Type{T}, result, ydual, index, chunksize) whe
     offset = index - 1
     irange = 1:chunksize
     col = irange .+ offset
+    copy_partials!(T, result, ydual_reshaped, col, chunksize) && return result
     # Use closure to avoid GPU broadcasting with Type
     partials_wrap(ydual, nrange) = partials(T, ydual, nrange)
     result[:, col] .= partials_wrap.(ydual_reshaped, transpose(irange))

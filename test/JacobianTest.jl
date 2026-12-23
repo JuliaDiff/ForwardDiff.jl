@@ -424,4 +424,38 @@ end
     @test jac == Diagonal([der, der, der])
 end
 
+@testset "extraction into different results, chunk size $N" for N in (1, 2, 3, 5, 12)
+    A = Float64[7i - 3j for i in 1:4, j in 1:12]
+    f(x) = A * x
+    x = rand(12)
+    cfg = ForwardDiff.JacobianConfig(f, x, ForwardDiff.Chunk{N}())
+    @test ForwardDiff.jacobian(f, x, cfg) == A
+    for J in (zeros(4, 12), zeros(Float32, 4, 12), zeros(48), view(zeros(5, 13), 1:4, 2:13), Matrix{Any}(undef, 4, 12))
+        @test vec(ForwardDiff.jacobian!(J, f, x, cfg)) == vec(A)
+    end
+    for J in (zeros(3, 12), zeros(5, 12), zeros(4, 11), zeros(4, 13))
+        @test_throws DimensionMismatch ForwardDiff.jacobian!(J, f, x, cfg)
+    end
+    @test ForwardDiff.jacobian(x -> similar(x, 0), x, ForwardDiff.JacobianConfig(nothing, x, ForwardDiff.Chunk{N}())) == zeros(0, 12)
+end
+
+@testset "extraction expands singleton dimensions" begin
+    @test ForwardDiff.jacobian!(zeros(3, 2), x -> [x[1] * x[2]], [2.0, 3.0]) == [3 2; 3 2; 3 2]
+    @test ForwardDiff.jacobian!(zeros(2, 3), x -> [x[1], 2x[1]], [1.0]) == [1 1 1; 2 2 2]
+end
+
+# `Base.mightalias` only sees overlap of the underlying `Memory` from Julia 1.11 on
+if isdefined(Base, :Memory)
+    @testset "extraction into a result that shares memory with the function output" begin
+        x = [1.0, 2.0]
+        cfg = ForwardDiff.JacobianConfig(nothing, x)
+        # `reshape` shares the memory of `buf`, which `popfirst!` and `pop!` then shift against `J`
+        buf = similar(cfg.duals, 6)
+        J = reshape(buf, 3, 2)
+        popfirst!(buf); popfirst!(buf); pop!(buf)
+        f(z) = (buf .= (z[1], z[2], z[1] + z[2]); buf)
+        @test ForwardDiff.value.(ForwardDiff.jacobian!(J, f, x, cfg)) == [1 0; 0 1; 1 1]
+    end
+end
+
 end # module
