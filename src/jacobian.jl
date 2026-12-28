@@ -106,6 +106,8 @@ function extract_partials!(::Type{T}, dest::Union{Matrix,SubArray{<:Any,2,<:Matr
     require_one_based_indexing(dest)
     check_partials_size(dest, ydual, n)
     n <= N || throw(DimensionMismatch(lazy"cannot extract $n partials from dual numbers with $N partials"))
+    # A single column is faster to broadcast than to copy row by row
+    n == 1 && return invoke(extract_partials!, Tuple{Type,AbstractMatrix,AbstractVector,Any}, T, dest, ydual, n)
     # Same aliasing protection as in broadcasting
     duals = Base.unalias(dest, ydual)
     for i in eachindex(duals)
