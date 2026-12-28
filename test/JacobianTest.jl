@@ -439,6 +439,14 @@ end
     @test ForwardDiff.jacobian(x -> similar(x, 0), x, ForwardDiff.JacobianConfig(nothing, x, ForwardDiff.Chunk{N}())) == zeros(0, 12)
 end
 
+@testset "extraction without inputs" begin
+    f(x) = similar(x, 3)
+    for x in (Float64[], BigFloat[])
+        @test ForwardDiff.jacobian(f, x) == zeros(eltype(x), 3, 0)
+        @test ForwardDiff.jacobian!(zeros(eltype(x), 3, 0), f, x) == zeros(eltype(x), 3, 0)
+    end
+end
+
 @testset "extraction does not expand singleton dimensions" begin
     @test_throws DimensionMismatch ForwardDiff.jacobian!(zeros(3, 2), x -> [x[1] * x[2]], [2.0, 3.0])
     @test_throws DimensionMismatch ForwardDiff.jacobian!(zeros(2, 3), x -> [x[1], 2x[1]], [1.0])
