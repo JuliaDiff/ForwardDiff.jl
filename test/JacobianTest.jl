@@ -424,4 +424,71 @@ end
     @test jac == Diagonal([der, der, der])
 end
 
+@testset "extraction into different results, chunk size $N" for N in (1, 2, 3, 5, 12)
+    A = Float64[7i - 3j for i in 1:4, j in 1:12]
+    f(x) = A * x
+    x = rand(12)
+    cfg = ForwardDiff.JacobianConfig(f, x, ForwardDiff.Chunk{N}())
+    @test ForwardDiff.jacobian(f, x, cfg) == A
+    for J in (zeros(4, 12), zeros(Float32, 4, 12), zeros(48), view(zeros(5, 13), 1:4, 2:13), Matrix{Any}(undef, 4, 12))
+        @test vec(ForwardDiff.jacobian!(J, f, x, cfg)) == vec(A)
+    end
+    for J in (zeros(3, 12), zeros(5, 12), zeros(4, 11), zeros(4, 13))
+        @test_throws DimensionMismatch ForwardDiff.jacobian!(J, f, x, cfg)
+    end
+    @test ForwardDiff.jacobian(x -> similar(x, 0), x, ForwardDiff.JacobianConfig(nothing, x, ForwardDiff.Chunk{N}())) == zeros(0, 12)
+end
+
+@testset "extraction without inputs" begin
+    f(x) = similar(x, 3)
+    for x in (Float64[], BigFloat[])
+        @test ForwardDiff.jacobian(f, x) == zeros(eltype(x), 3, 0)
+        @test ForwardDiff.jacobian!(zeros(eltype(x), 3, 0), f, x) == zeros(eltype(x), 3, 0)
+    end
+end
+
+@testset "extraction does not expand singleton dimensions" begin
+    @test_throws DimensionMismatch ForwardDiff.jacobian!(zeros(3, 2), x -> [x[1] * x[2]], [2.0, 3.0])
+    @test_throws DimensionMismatch ForwardDiff.jacobian!(zeros(2, 3), x -> [x[1], 2x[1]], [1.0])
+end
+
+@testset "extraction with BigFloat, chunk size $N" for N in (1, 2, 5, 12)
+    A = BigFloat[7i - 3j for i in 1:4, j in 1:12]
+    f(x) = A * x
+    x = BigFloat.(rand(12))
+    cfg = ForwardDiff.JacobianConfig(f, x, ForwardDiff.Chunk{N}())
+    @test ForwardDiff.jacobian(f, x, cfg) == A
+    @test ForwardDiff.jacobian!(zeros(BigFloat, 4, 12), f, x, cfg) == A
+end
+
+@testset "extraction into non-consecutive columns" begin
+    T = Nothing
+    duals = [ForwardDiff.Dual{T}(0.0, 10.0i, 10.0i + 1) for i in 1:3]
+    J = zeros(3, 5)
+    ForwardDiff.extract_partials!(T, view(J, :, [5, 1]), duals, 2)
+    @test J == [11 0 0 0 10; 21 0 0 0 20; 31 0 0 0 30]
+    J = zeros(3, 5)
+    ForwardDiff.extract_partials!(T, view(J, :, 4:-1:3), duals, 2)
+    @test J == [0 0 11 10 0; 0 0 21 20 0; 0 0 31 30 0]
+    J = zeros(3, 5)
+    ForwardDiff.extract_partials!(T, view(J, :, [2]), duals, 1)
+    @test J[:, 2] == [10, 20, 30] && count(!iszero, J) == 3
+    @test_throws DimensionMismatch ForwardDiff.extract_partials!(T, view(J, :, [2, 3, 4]), duals, 2)
+    @test_throws DimensionMismatch ForwardDiff.extract_partials!(T, view(J, :, [2, 3, 4]), duals, 3)
+end
+
+# `Base.mightalias` only sees overlap of the underlying `Memory` from Julia 1.11 on
+if isdefined(Base, :Memory)
+    @testset "extraction into a result that shares memory with the function output" begin
+        x = [1.0, 2.0]
+        cfg = ForwardDiff.JacobianConfig(nothing, x)
+        # `reshape` shares the memory of `buf`, which `popfirst!` and `pop!` then shift against `J`
+        buf = similar(cfg.duals, 6)
+        J = reshape(buf, 3, 2)
+        popfirst!(buf); popfirst!(buf); pop!(buf)
+        f(z) = (buf .= (z[1], z[2], z[1] + z[2]); buf)
+        @test ForwardDiff.value.(ForwardDiff.jacobian!(J, f, x, cfg)) == [1 0; 0 1; 1 1]
+    end
+end
+
 end # module

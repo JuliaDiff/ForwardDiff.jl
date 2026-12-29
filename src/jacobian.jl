@@ -92,12 +92,46 @@ jacobian(f, x::Real) = throw(DimensionMismatch("jacobian(f, x) expects that x is
 # result extraction #
 #####################
 
-function extract_jacobian!(::Type{T}, result::AbstractArray, ydual::AbstractArray, n) where {T}
-    out_reshaped = result isa AbstractMatrix ? result : reshape(result, length(ydual), n)
-    ydual_reshaped = vec(ydual)
+# Write the first `n` partials of `ydual[i]` to row `i` of `dest`
+function extract_partials!(::Type{T}, dest::AbstractMatrix, ydual::AbstractVector, n) where {T}
+    check_partials_size(dest, ydual, n)
     # Use closure to avoid GPU broadcasting with Type
     partials_wrap(ydual, nrange) = partials(T, ydual, nrange)
-    out_reshaped .= partials_wrap.(ydual_reshaped, transpose(1:n))
+    dest .= partials_wrap.(ydual, transpose(1:n))
+    return dest
+end
+
+# Broadcasting reads a whole `Dual` for each partial, this method reads every `Dual` only once
+function extract_partials!(::Type{T}, dest::Union{Matrix,SubArray{<:Any,2,<:Matrix}}, ydual::Vector{Dual{T,V,N}}, n) where {T,V,N}
+    require_one_based_indexing(dest)
+    check_partials_size(dest, ydual, n)
+    n <= N || throw(DimensionMismatch(lazy"cannot extract $n partials from dual numbers with $N partials"))
+    n == 0 && return dest
+    # A single column is faster to broadcast than to copy row by row
+    n == 1 && return invoke(extract_partials!, Tuple{Type,AbstractMatrix,AbstractVector,Any}, T, dest, ydual, n)
+    # Same aliasing protection as in broadcasting
+    duals = Base.unalias(dest, ydual)
+    for i in eachindex(duals)
+        ps = partials(duals[i])
+        # The constant upper bound `N` allows the compiler to unroll the loop
+        for j in 1:N
+            j > n && break
+            # Safe: `size(dest) == (length(duals), n)` with one-based indices, and `j <= n <= N`
+            @inbounds dest[i, j] = ps[j]
+        end
+    end
+    return dest
+end
+
+function check_partials_size(dest, ydual, n)
+    size(dest) == (length(ydual), n) ||
+        throw(DimensionMismatch(lazy"cannot store Jacobian of size $((length(ydual), n)) in array of size $(size(dest))"))
+    return nothing
+end
+
+function extract_jacobian!(::Type{T}, result::AbstractArray, ydual::AbstractArray, n) where {T}
+    out_reshaped = result isa AbstractMatrix ? result : reshape(result, length(ydual), n)
+    extract_partials!(T, out_reshaped, vec(ydual), n)
     return result
 end
 
@@ -107,13 +141,8 @@ function extract_jacobian!(::Type{T}, result::MutableDiffResult, ydual::Abstract
 end
 
 function extract_jacobian_chunk!(::Type{T}, result, ydual, index, chunksize) where {T}
-    ydual_reshaped = vec(ydual)
-    offset = index - 1
-    irange = 1:chunksize
-    col = irange .+ offset
-    # Use closure to avoid GPU broadcasting with Type
-    partials_wrap(ydual, nrange) = partials(T, ydual, nrange)
-    result[:, col] .= partials_wrap.(ydual_reshaped, transpose(irange))
+    cols = (1:chunksize) .+ (index - 1)
+    extract_partials!(T, view(result, :, cols), vec(ydual), chunksize)
     return result
 end
 
