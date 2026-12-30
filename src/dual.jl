@@ -893,6 +893,12 @@ end
         return view(reinterpret(S, parent(X)), (p * (first(i) - 1) + 1):(p * last(i)), js...)
     end
 
+    _contiguous(A::Array) = A
+    _contiguous(A::AbstractArray) = Array(A)
+
+    _finite_values(X::AbstractArray{<:Dual}) = all(isfinite ∘ value, X)
+    _finite_values(X::AbstractArray) = all(isfinite, X)
+
     # Returns whether the product was computed, i.e. whether `C` and `A` are strided matrices of `S`.
     # Not inlined, as otherwise the generic products of small views below are slower and allocate
     @noinline function _blas_mul!(C, A, tB, B::StridedMatrix{S}, α, β) where {S}
@@ -916,6 +922,86 @@ end
                 (!NANSAFE_MODE_ENABLED || (isfinite(α) && isfinite(β) && all(isfinite, B)))
             use_blas && _blas_mul!(C, A, tB, B, α, β) && return C
         end
+        return invoke(mul!, Tuple{AbstractVecOrMat,Any,Any,AbstractVecOrMat,AbstractVecOrMat,Number,Number}, C, tA, tB, A, B, α, β)
+    end
+
+    function _stacked_fields(B::StridedMatrix{D}, ::Type{S}, tB) where {D<:Dual,S}
+        p = sizeof(D) ÷ sizeof(S)
+        if tB == 'N'
+            k, n = size(B)
+            R = reshape(_contiguous(_reinterpret_leaves(S, B)), p, k, n)
+            return reshape(permutedims(R, (2, 3, 1)), k, n * p)
+        else
+            n2, k = size(B)
+            R = reshape(_contiguous(_reinterpret_leaves(S, B)), p, n2, k)
+            return reshape(permutedims(R, (3, 2, 1)), k, n2 * p)
+        end
+    end
+
+    @noinline function _blas_mul_real_dual!(C::StridedMatrix{D}, tA, tB, A::StridedMatrix{S}, B::StridedMatrix{D}, α, β, ::Type{S}) where {D<:Dual,S}
+        p = sizeof(D) ÷ sizeof(S)
+        m, k = tA == 'N' ? size(A) : reverse(size(A))
+        n = tB == 'N' ? size(B, 2) : size(B, 1)
+        Cr = _reinterpret_leaves(S, C)
+        Cr isa StridedMatrix || return false
+        Bs = _stacked_fields(B, S, tB)
+        Cs = Matrix{S}(undef, m, n * p)
+        mul!(Cs, tA == 'N' ? A : (tA == 'T' ? transpose(A) : A'), Bs, α, zero(S))
+        Cc = reshape(permutedims(reshape(Cs, m, n, p), (3, 1, 2)), p * m, n)
+        if iszero(β)
+            copyto!(Cr, Cc)
+        else
+            @. Cr = Cc + β * Cr
+        end
+        return true
+    end
+
+    # real * Dual / real' * Dual
+    Base.@constprop :aggressive function LinearAlgebra.mul!(C::StridedMatrix{D}, tA, tB, A::StridedMatrix{S}, B::StridedMatrix{D}, α::Number, β::Number) where {D<:Dual,S<:LinearAlgebra.BlasReal}
+        if _leaftype(D) === S
+            m, k = tA == 'N' ? size(A) : reverse(size(A))
+            k2, n = tB == 'N' ? size(B) : reverse(size(B))
+            use_blas = tA in ('N', 'T', 'C') && tB in ('N', 'T', 'C') && (tA == 'N' ? size(A, 2) : size(A, 1)) == k2 && size(C) == (m, n) &&
+                !(α isa Dual || β isa Dual) &&
+                m * k * n >= 1024 &&
+                (!NANSAFE_MODE_ENABLED || (isfinite(α) && isfinite(β) && all(isfinite, A) && _finite_values(B)))
+            use_blas && _blas_mul_real_dual!(C, tA, tB, A, B, α, β, S) && return C
+        end
+        return invoke(mul!, Tuple{AbstractVecOrMat,Any,Any,AbstractVecOrMat,AbstractVecOrMat,Number,Number}, C, tA, tB, A, B, α, β)
+    end
+
+    @noinline function _blas_mul_dual_dual!(C::StridedMatrix{Dual{T,S,N}}, tB, A::StridedMatrix{Dual{T,S,N}}, B::StridedMatrix{Dual{T,S,N}}, α, β) where {T,S<:LinearAlgebra.BlasReal,N}
+        Cr = _reinterpret_leaves(S, C)
+        Ar = _reinterpret_leaves(S, A)
+        (Cr isa StridedMatrix && Ar isa StridedMatrix) || return false
+        m, k = size(A)
+        k2, n = tB == 'N' ? size(B) : reverse(size(B))
+        # Step 1: A * value(B) is a Dual*real product (all p leaves of A times value(B))
+        Bv = tB == 'N' ? value.(B) : (tB == 'T' ? transpose(value.(B)) : adjoint(value.(B)))
+        mul!(Cr, Ar, Bv, α, β)
+        # Step 2: value(A) * partials(B) added to partial slots of C
+        if N > 0
+            Av = _contiguous(value.(A))
+            Bs = _stacked_fields(B, S, tB) # k × n*(N+1): value, partial1, ..., partialN
+            Bp = _contiguous(selectdim(reshape(Bs, k, n, N + 1), 3, 2:(N + 1)))
+            Cp = Matrix{S}(undef, m, n * N)
+            mul!(Cp, Av, reshape(Bp, k, n * N), α, zero(S))
+            P = reshape(Cp, m, n, N)
+            @inbounds for j in 1:n, l in 1:N, i in 1:m
+                Cr[(i - 1) * (N + 1) + 1 + l, j] += P[i, j, l]
+            end
+        end
+        return true
+    end
+
+    # Dual * Dual / Dual * Dual' (one-level Duals; nested Duals use the generic kernel)
+    Base.@constprop :aggressive function LinearAlgebra.mul!(C::StridedMatrix{Dual{T,S,N}}, tA, tB, A::StridedMatrix{Dual{T,S,N}}, B::StridedMatrix{Dual{T,S,N}}, α::Number, β::Number) where {T,S<:LinearAlgebra.BlasReal,N}
+        m, (k, n) = size(A, 1), tB == 'N' ? size(B) : reverse(size(B))
+        use_blas = tA == 'N' && tB in ('N', 'T', 'C') && size(A, 2) == k && size(C) == (m, n) &&
+            !(α isa Dual || β isa Dual) &&
+            m * k * n >= 1024 &&
+            (!NANSAFE_MODE_ENABLED || (isfinite(α) && isfinite(β) && _finite_values(A) && _finite_values(B)))
+        use_blas && _blas_mul_dual_dual!(C, tB, A, B, α, β) && return C
         return invoke(mul!, Tuple{AbstractVecOrMat,Any,Any,AbstractVecOrMat,AbstractVecOrMat,Number,Number}, C, tA, tB, A, B, α, β)
     end
 end

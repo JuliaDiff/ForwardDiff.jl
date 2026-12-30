@@ -261,6 +261,52 @@ struct InnerTestTag end
     A32 = ForwardDiff.Dual{TestTag}.(rand(Float32, 3, 4), rand(Float32, 3, 4))
     test_mul(similar(A32, 3, 2), A32, rand(Float32, 4, 2), 1//2)
 
+    function test_mul_rd(C, A, B, α = true, β = false)
+        C0 = copy(C)
+        scaled(X, Y) = iszero(β) ? α * X : α * X + β * Y
+        @test mul!(C, A, B, α, β) === C
+        for i in eachindex(leaves(first(C)))
+            @test part(C, i) ≈ scaled(A * part(B, i), part(C0, i))
+        end
+    end
+
+    function test_mul_dd(C, A, B, α = true, β = false)
+        C0 = copy(C)
+        scaled(X, Y) = iszero(β) ? α * X : α * X + β * Y
+        @test mul!(C, A, B, α, β) === C
+        n = length(leaves(first(C)))
+        for i in 1:n
+            Ai = i == 1 ? part(A, 1) : part(A, i)
+            Bi = i == 1 ? part(B, 1) : part(B, i)
+            expected = part(A, 1) * Bi
+            if i > 1
+                expected = expected + Ai * part(B, 1)
+            end
+            @test part(C, i) ≈ scaled(expected, part(C0, i))
+        end
+    end
+
+    # real * Dual / real' * Dual
+    for (MD, N) in ((D, 0), (D, 2), (Dn, 2)), (m, k, n) in ((2, 2, 2), (16, 12, 10)), β in (0, 0.5)
+        Cnew() = iszero(β) ? MD(N, m, n) .* NaN : MD(N, m, n)
+        test_mul_rd(Cnew(), rand(m, k), MD(N, k, n), 2, β)
+        test_mul_rd(Cnew(), transpose(rand(k, m)), MD(N, k, n), 2, β)
+        test_mul_rd(Cnew(), rand(k, m)', MD(N, k, n), 2, β)
+        test_mul_rd(Cnew(), rand(m, k), transpose(MD(N, n, k)), 2, β)
+        test_mul_rd(Cnew(), rand(m, k), MD(N, n, k)', 2, β)
+    end
+    for MD in (D, Dn)
+        test_mul_rd(view(MD(2, 5, 3), 2:4, 1:2), view(rand(5, 6), 1:3, 2:5), view(MD(2, 4, 3), 1:4, 1:2), 2, 0.5)
+    end
+
+    # Dual * Dual / Dual * Dual'
+    for (MD, N) in ((D, 0), (D, 2)), (m, k, n) in ((2, 2, 2), (16, 12, 10)), β in (0, 0.5)
+        Cnew() = iszero(β) ? MD(N, m, n) .* NaN : MD(N, m, n)
+        test_mul_dd(Cnew(), MD(N, m, k), MD(N, k, n), 2, β)
+        test_mul_dd(Cnew(), MD(N, m, k), transpose(MD(N, n, k)), 2, β)
+        test_mul_dd(Cnew(), MD(N, m, k), MD(N, n, k)', 2, β)
+    end
+
     @static if VERSION >= v"1.13"
         # BLAS needs strided matrices: without them the products are correct, but slow
         for P in (D(2, 5, 6), Dn(2, 5, 6)), X in (P, view(P, :, 2:4), view(P, 2:4, 2:4), view(P, 2:4, 1:2:6))
@@ -286,6 +332,10 @@ struct InnerTestTag end
         @test iszero(part(A * [Inf 1.0; 1.0 1.0; 1.0 1.0], 2))
         @test iszero(part(mul!(similar(C), A, ones(3, 2), Inf, false), 2))
         @test iszero(part(mul!(C, A, ones(3, 2), true, Inf), 2))
+
+        B = ForwardDiff.Dual{TestTag}.(rand(3, 2), 0.0)
+        @test iszero(part([Inf 1.0; 1.0 1.0] * B, 2))
+        @test iszero(part(mul!(similar(C), [1.0 Inf; 1.0 1.0], B, 1.0, false), 2))
     end
 end
 
