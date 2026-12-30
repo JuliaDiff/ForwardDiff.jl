@@ -276,6 +276,24 @@ function binary_dual_definition(M, f)
         val = $Mf(x, vy)
         dvy = $dvy
     end)
+    x_body = if M == :Base && f == :ldexp
+        quote
+            if y isa Integer
+                v = ldexp($FD.value(x), y)
+                p = ntuple(i -> ldexp($FD.partials(x, i), y), $FD.npartials(x))
+                return $FD.Dual{Tx}(v, $FD.Partials{length(p),typeof(v)}(p))
+            end
+            vx = $FD.value(x)
+            $x_work
+            return $FD.dual_definition_retval(Val{Tx}(), val, dvx, $FD.partials(x))
+        end
+    else
+        quote
+            vx = $FD.value(x)
+            $x_work
+            return $FD.dual_definition_retval(Val{Tx}(), val, dvx, $FD.partials(x))
+        end
+    end
     expr = quote
         $FD.@define_binary_dual_op(
             $M.$f,
@@ -284,11 +302,7 @@ function binary_dual_definition(M, f)
                 $xy_work
                 return $FD.dual_definition_retval(Val{Txy}(), val, dvx, $FD.partials(x), dvy, $FD.partials(y))
             end,
-            begin
-                vx = $FD.value(x)
-                $x_work
-                return $FD.dual_definition_retval(Val{Tx}(), val, dvx, $FD.partials(x))
-            end,
+            $x_body,
             begin
                 vy = $FD.value(y)
                 $y_work

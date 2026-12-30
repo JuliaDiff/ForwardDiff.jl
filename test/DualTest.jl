@@ -676,6 +676,23 @@ end
 # bug fixes #
 #############
 
+@testset "ldexp with extreme exponents" begin
+    for (x, k) in ((690.0, -1100), (-700.0, 1100), (-80f0, 140), (85f0, -160))
+        f = t -> ldexp(exp(t), k)
+        expected = f(x)
+        @test isfinite(expected) && !iszero(expected)
+        @test ForwardDiff.derivative(f, x) ≈ expected
+        @test ForwardDiff.derivative(t -> ForwardDiff.derivative(f, t), x) ≈ expected
+    end
+
+    d = Dual{TestTag}(1e-300, 0.0, 1e-300, -1e-300)
+    scaled = ldexp(d, 1100)
+    @test value(scaled) == ldexp(value(d), 1100)
+    @test partials(scaled, 1) === 0.0
+    @test partials(scaled, 2) == ldexp(1e-300, 1100)
+    @test partials(scaled, 3) == ldexp(-1e-300, 1100)
+end
+
 @testset "Exponentiation of zero" begin
     x0 = 0.0
     x1 = Dual{:t1}(x0, 1.0)
