@@ -547,7 +547,7 @@ ForwardDiff.:≺(::Type{OuterTestTag}, ::Type{TestTag}) = false
 
     if V != Int
         @testset "$(M).$(f) with $arity arguments" for (M, f, arity) in DiffRules.diffrules(filter_modules = nothing)
-            if f in (:/, :rem2pi)
+            if f in (:/, :rem2pi, :ldexp)
                 continue  # Skip these rules
             elseif !(isdefined(@__MODULE__, M) && isdefined(getfield(@__MODULE__, M), f))
                 continue  # Skip rules for methods not defined in the current scope
@@ -579,9 +579,7 @@ ForwardDiff.:≺(::Type{OuterTestTag}, ::Type{TestTag}) = false
                 end
             elseif arity == 2
                 derivs = DiffRules.diffrule(M, f, :x, :y)
-                x, y = if f === :ldexp
-                    rand(), rand(1:10)
-                elseif f === :mod
+                x, y = if f === :mod
                     13 + rand(), 5 + rand() # make sure x/y is not an integer
                 else
                     rand(1:10), rand()
@@ -677,12 +675,12 @@ end
 #############
 
 @testset "ldexp with extreme exponents" begin
-    for (x, k) in ((690.0, -1100), (-700.0, 1100), (-80f0, 140), (85f0, -160))
+    for (x, k) in ((690.0, -1100), (-700.0, 1100), (-80f0, 140), (85f0, -160), (0.5, 3), (0.5f0, -3))
         f = t -> ldexp(exp(t), k)
         expected = f(x)
         @test isfinite(expected) && !iszero(expected)
-        @test ForwardDiff.derivative(f, x) ≈ expected
-        @test ForwardDiff.derivative(t -> ForwardDiff.derivative(f, t), x) ≈ expected
+        @test ForwardDiff.derivative(f, x) === expected
+        @test ForwardDiff.derivative(t -> ForwardDiff.derivative(f, t), x) === expected
     end
 
     d = Dual{TestTag}(1e-300, 0.0, 1e-300, -1e-300)
@@ -691,6 +689,21 @@ end
     @test partials(scaled, 1) === 0.0
     @test partials(scaled, 2) == ldexp(1e-300, 1100)
     @test partials(scaled, 3) == ldexp(-1e-300, 1100)
+
+    allocs_ldexp(d, k) = @allocated ldexp(d, k)
+    for N in (0, 1, 12, 33), k in (3, 1100)
+        ps = ntuple(i -> (i - 2) * 1e-300, Val(N))
+        d = Dual{TestTag}(1e-300, Partials{N,Float64}(ps))
+        @test (@inferred ldexp(d, k)) === Dual{TestTag}(ldexp(1e-300, k), Partials{N,Float64}(ldexp.(ps, k)))
+        allocs_ldexp(d, k)
+        @test iszero(allocs_ldexp(d, k))
+    end
+
+    d = Dual{TestTag}(1.0, 1.0)
+    @test ldexp(1.0, Dual{TestTag}(2, 0)) === 4.0
+    @test ldexp(d, Dual{TestTag}(2, 0)) === Dual{TestTag}(4.0, 4.0)
+    @test_throws InexactError ldexp(1.0, Dual{TestTag}(2, 1))
+    @test_throws InexactError ldexp(d, Dual{TestTag}(2, 1))
 end
 
 @testset "Exponentiation of zero" begin

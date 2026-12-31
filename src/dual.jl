@@ -276,24 +276,6 @@ function binary_dual_definition(M, f)
         val = $Mf(x, vy)
         dvy = $dvy
     end)
-    x_body = if M == :Base && f == :ldexp
-        quote
-            if y isa Integer
-                v = ldexp($FD.value(x), y)
-                p = ntuple(i -> ldexp($FD.partials(x, i), y), $FD.npartials(x))
-                return $FD.Dual{Tx}(v, $FD.Partials{length(p),typeof(v)}(p))
-            end
-            vx = $FD.value(x)
-            $x_work
-            return $FD.dual_definition_retval(Val{Tx}(), val, dvx, $FD.partials(x))
-        end
-    else
-        quote
-            vx = $FD.value(x)
-            $x_work
-            return $FD.dual_definition_retval(Val{Tx}(), val, dvx, $FD.partials(x))
-        end
-    end
     expr = quote
         $FD.@define_binary_dual_op(
             $M.$f,
@@ -302,7 +284,11 @@ function binary_dual_definition(M, f)
                 $xy_work
                 return $FD.dual_definition_retval(Val{Txy}(), val, dvx, $FD.partials(x), dvy, $FD.partials(y))
             end,
-            $x_body,
+            begin
+                vx = $FD.value(x)
+                $x_work
+                return $FD.dual_definition_retval(Val{Tx}(), val, dvx, $FD.partials(x))
+            end,
             begin
                 vy = $FD.value(y)
                 $y_work
@@ -486,7 +472,7 @@ Base.float(d::Dual) = convert(float(typeof(d)), d)
 ###################################
 
 for (M, f, arity) in DiffRules.diffrules(filter_modules = nothing)
-    if (M, f) in ((:Base, :^), (:NaNMath, :pow), (:Base, :/), (:Base, :+), (:Base, :-), (:Base, :sin), (:Base, :cos), (:Base, :min), (:Base, :max))
+    if (M, f) in ((:Base, :^), (:NaNMath, :pow), (:Base, :/), (:Base, :+), (:Base, :-), (:Base, :sin), (:Base, :cos), (:Base, :min), (:Base, :max), (:Base, :ldexp))
         continue  # Skip methods which we define elsewhere.
     elseif !(isdefined(@__MODULE__, M) && isdefined(getfield(@__MODULE__, M), f))
         continue  # Skip rules for methods not defined in the current scope
@@ -504,6 +490,17 @@ end
 #################
 # Special Cases #
 #################
+
+# Scaling by 2^y can overflow or underflow even when the partial is representable.
+@inline function Base.ldexp(x::Dual{T}, y::Integer) where {T}
+    v, ps = value(x), partials(x)
+    s = ldexp(one(v), y)
+    isfinite(s) && !iszero(s) && return Dual{T}(ldexp(v, y), ps * s)
+    return Dual{T}(ldexp(v, y), ntuple(i -> ldexp(ps[i], y), Val(npartials(x))))
+end
+
+# An integer exponent cannot carry a nonzero derivative.
+Base.ldexp(x::Real, y::Dual) = ldexp(x, Integer(y))
 
 # +/- #
 #-----#
