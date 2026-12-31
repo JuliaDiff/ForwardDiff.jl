@@ -472,7 +472,7 @@ Base.float(d::Dual) = convert(float(typeof(d)), d)
 ###################################
 
 for (M, f, arity) in DiffRules.diffrules(filter_modules = nothing)
-    if (M, f) in ((:Base, :^), (:NaNMath, :pow), (:Base, :/), (:Base, :+), (:Base, :-), (:Base, :sin), (:Base, :cos), (:Base, :min), (:Base, :max))
+    if (M, f) in ((:Base, :^), (:NaNMath, :pow), (:Base, :/), (:Base, :+), (:Base, :-), (:Base, :sin), (:Base, :cos), (:Base, :min), (:Base, :max), (:Base, :ldexp))
         continue  # Skip methods which we define elsewhere.
     elseif !(isdefined(@__MODULE__, M) && isdefined(getfield(@__MODULE__, M), f))
         continue  # Skip rules for methods not defined in the current scope
@@ -490,6 +490,17 @@ end
 #################
 # Special Cases #
 #################
+
+# Scaling by 2^y can overflow or underflow even when the partial is representable.
+@inline function Base.ldexp(x::Dual{T}, y::Integer) where {T}
+    v, ps = value(x), partials(x)
+    s = ldexp(one(v), y)
+    isfinite(s) && !iszero(s) && return Dual{T}(ldexp(v, y), ps * s)
+    return Dual{T}(ldexp(v, y), ntuple(i -> ldexp(ps[i], y), Val(npartials(x))))
+end
+
+# An integer exponent cannot carry a nonzero derivative.
+Base.ldexp(x::Real, y::Dual) = ldexp(x, Integer(y))
 
 # +/- #
 #-----#
