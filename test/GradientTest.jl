@@ -347,4 +347,24 @@ end
     end
 end
 
+
+@testset "Constant gradients with outer duals" begin
+    x = [1.0, 2.0, 3.0]
+    ForwardDiff.derivative(1.0) do a
+        for n in (1, 2, 3)
+            f = z -> a * 2
+            cfg = ForwardDiff.GradientConfig(f, x, ForwardDiff.Chunk{n}())
+            out = fill(a * 111, 3)
+            ForwardDiff.gradient!(out, f, x, cfg)
+            @test out == fill(zero(a), 3)
+            r = ForwardDiff.DiffResults.GradientResult(fill(a, 3))
+            r = ForwardDiff.gradient!(r, f, x, cfg)
+            @test ForwardDiff.DiffResults.gradient(r) == fill(zero(a), 3)
+            @test ForwardDiff.DiffResults.value(r) == a * 2
+        end
+        zero(a)
+    end
+    @test ForwardDiff.gradient(x -> sum(abs2, x), x) == 2 .* x
+end
+
 end # module
